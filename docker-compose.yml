@@ -1,9 +1,11 @@
 # Optional — you do not need Docker to run this project (see README for the
-# plain "pip install" route). This is provided for a one-command setup.
-#
-# No Postgres/Redis needed anymore: SQLite is the default database, and
-# scheduling runs via a simple management command instead of Celery.
+# plain "pip install" route). This is provided for a one-command setup that
+# starts everything (web, Redis, Celery worker, Celery beat) together.
 services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
   web:
     build: .
     command: sh -c "python manage.py migrate && python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:8000"
@@ -14,17 +16,30 @@ services:
       - media:/app/media
     ports:
       - "8000:8000"
+    depends_on:
+      - redis
 
-  # Runs the daily posting check every 5 minutes — replaces Celery Beat.
-  scheduler:
+  worker:
     build: .
-    command: sh -c "while true; do python manage.py dispatch_due_posts; sleep 300; done"
+    command: celery -A config worker -l info
     restart: unless-stopped
     env_file: .env
     volumes:
       - .:/app
       - media:/app/media
     depends_on:
+      - redis
+      - web
+
+  beat:
+    build: .
+    command: celery -A config beat -l info
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - .:/app
+    depends_on:
+      - redis
       - web
 
 volumes:

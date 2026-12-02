@@ -8,8 +8,8 @@ after setup.
 ## Stack
 - **Backend**: Django + Django Ninja (REST API)
 - **Database**: SQLite by default (one file, zero setup — same as any project where `migrate` just creates `db.sqlite3` for you). Swap to Postgres later only if you actually need it.
-- **Scheduling**: a plain Django management command run on a timer (cron, or a simple loop) — **no Celery, no Redis**
-- **AI**: OpenAI (`web_search` tool — trend research + caption, one call) + Gemini (image generation)
+- **Scheduling**: Celery + Celery Beat + Redis — Beat fires the auto-posting check every 5 minutes on its own internal clock (this replaced an earlier Windows-Task-Scheduler-based approach, which has a known Windows bug where a "repeat every N minutes" trigger silently stops after ~1 day)
+- **AI**: OpenAI (`web_search` tool for trend research + caption, and `gpt-image-1-mini` for images — one API key covers both)
 - **Frontend**: Plain HTML/CSS/JS dashboard (no build step, no framework)
 
 ## What YOU need to provide (nothing else to build)
@@ -18,14 +18,14 @@ Fill these into `.env` (copy from `.env.example`) — this is the ONLY global co
 | Variable | Where to get it |
 |---|---|
 | `LINKEDIN_REDIRECT_URI` | `http://localhost:8000/api/linkedin/callback` for local dev — same URL for every account, register it in each LinkedIn app |
-| `OPENAI_API_KEY` | https://platform.openai.com |
-| `GEMINI_API_KEY` | https://aistudio.google.com |
+| `OPENAI_API_KEY` | https://platform.openai.com — used for both captions and images |
 | `FERNET_KEY` | Generate with: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | `DJANGO_SECRET_KEY` | Any long random string |
+| `REDIS_URL` | Default `redis://localhost:6379/0` works once Redis is running locally (see below) |
 
-**LinkedIn Client ID / Client Secret are NOT in `.env`** — each channel/account enters its own from the dashboard when clicking **Connect LinkedIn** (see below). This means a non-technical person can connect accounts without touching code or the server.
+**LinkedIn Client ID / Client Secret are NOT in `.env`** — each channel/account enters its own from the dashboard when clicking **Connect LinkedIn**. This means a non-technical person can connect accounts without touching code or the server.
 
-## Run it (plain — recommended, no Docker needed)
+## Run it (plain — no Docker needed)
 ```bash
 python -m venv venv
 source venv/bin/activate      # Windows: venv\Scripts\activate
@@ -40,32 +40,46 @@ python manage.py runserver
 ```
 Dashboard: http://localhost:8000
 
-### Schedule the daily posting check
-`dispatch_due_posts` is the command that checks which accounts are due and posts for them. Run it every ~5 minutes:
+### Get Redis running (needed for scheduling)
+Redis is only the message broker Celery uses — you don't interact with it directly.
 
-**Linux/Mac — cron** (`crontab -e`):
-```
-*/5 * * * * cd /path/to/linkedin_autoposter && /path/to/venv/bin/python manage.py dispatch_due_posts >> /path/to/logfile.log 2>&1
-```
+**Windows**: Redis itself doesn't officially support Windows. Easiest options:
+- **Docker** (recommended if you have Docker Desktop): `docker run -d -p 6379:6379 --name redis redis`
+- **Memurai** (https://www.memurai.com) — a free, Redis-compatible Windows service. Install it, it runs automatically in the background, `REDIS_URL=redis://localhost:6379/0` just works.
 
-**Windows — Task Scheduler**: create a task that runs every 5 minutes:
-```
-"C:\path\to\venv\Scripts\python.exe" manage.py dispatch_due_posts
-```
-(Working directory set to the project folder.)
+**Linux/Mac**: `sudo apt install redis-server` (or `brew install redis`), then `redis-server` to start it (or it runs as a service automatically depending on your install).
 
-**No cron available / just testing**: run it manually anytime to trigger due posts immediately:
+### Run Celery — the actual auto-posting trigger
+You need **two long-running processes** alongside `runserver`, each in its own terminal (venv activated in each):
+
+```bash
+# Terminal 2 — the worker (actually does the posting work)
+celery -A config worker -l info --pool=solo
+```
+```bash
+# Terminal 3 — the scheduler (fires the check every 5 minutes)
+celery -A config beat -l info
+```
+**`--pool=solo` is required on Windows** — Celery's default worker pool doesn't support Windows; `solo` does and is fine at this scale (a handful of accounts). On Linux/Mac you can drop that flag.
+
+Leave both terminals running. As long as they're running, posting happens automatically on schedule — no Windows Task Scheduler, no manual triggering. Closing either terminal pauses automation until you start it again.
+
+**Testing without waiting**: you can still run the check manually anytime, exactly like before:
 ```bash
 python manage.py dispatch_due_posts
 ```
+This uses the same underlying logic as the Celery task — useful for quick testing without needing Celery running.
 
-## Run it with Docker instead (optional, one command)
+### Run all of this automatically at Windows startup (optional)
+Instead of manually opening 3 terminals every time, you can register `runserver`, the Celery worker, and Celery beat as Windows Scheduled Tasks that start **"At log on"** (a one-time trigger, not the buggy "repeat every N minutes" one) — ask if you'd like a script for this once the manual setup above is confirmed working.
+
+## Run it with Docker instead (simplest overall — everything in one command)
 ```bash
 cp .env.example .env
 # fill in the values
 docker-compose up --build
 ```
-This starts the web server plus a lightweight `scheduler` container that runs `dispatch_due_posts` every 5 minutes in a loop — no separate cron setup needed. Dashboard: http://localhost:8000
+This starts the web server, Redis, the Celery worker, and Celery beat all together — nothing to run manually, nothing Windows-specific to worry about. Dashboard: http://localhost:8000
 
 ## Using it
 1. **First**, create a login for yourself/each teammate — from the project folder:

@@ -22,7 +22,8 @@ class LinkedInAccount(models.Model):
     display_name = models.CharField(
         max_length=150, help_text="Internal label, e.g. 'Client A – Personal Profile'"
     )
-    linkedin_urn = models.CharField(max_length=255, unique=True, null=True, blank=True, default=None)
+    # Not unique: several channels may legitimately post through the same LinkedIn profile.
+    linkedin_urn = models.CharField(max_length=255, null=True, blank=True, default=None)
 
     # Each account uses its OWN LinkedIn Developer App credentials
     # (client can enter these from the dashboard — no code/.env access needed).

@@ -128,6 +128,17 @@ async function loadAccounts() {
     node.querySelector(".btn--edit").addEventListener("click", () => openEditModal(account));
     node.querySelector(".btn--log").addEventListener("click", () => openLog(account));
 
+    node.querySelector(".btn--delete").addEventListener("click", async () => {
+      if (!confirm(`Delete channel "${account.display_name}"? Its post history will be deleted too.`)) return;
+      try {
+        await api(`/accounts/${account.id}`, { method: "DELETE" });
+        showToast("Channel deleted.");
+        await loadAccounts();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
     grid.appendChild(node);
 
     // meter — fetch recent posts for this account and render 7 slots
